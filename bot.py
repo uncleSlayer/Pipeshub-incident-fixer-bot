@@ -99,7 +99,7 @@ def create_jira_ticket(text: str, reporter: str) -> str:
     reply = ask_agent(
         f"Create a Jira issue in project {project} for this security incident reported in Slack "
         f"by user {reporter}. Use issue type Bug, a short summary line, and the full report as the "
-        f"description.\n\nReport:\n{text}\n\n"
+        f"description. Add the label security-incident and a due date 7 days from today.\n\nReport:\n{text}\n\n"
         f"After creating it, end your reply with exactly one line: CREATED: <issue key>"
     )
     key = parse_jira_key(reply, project)
@@ -117,29 +117,15 @@ def find_past_incidents(text: str) -> str:
     )
 
 
-# ---------- Jira updates (REST) ----------
-
-def jira() -> httpx.Client:
-    return httpx.Client(
-        base_url=need("JIRA_BASE_URL").rstrip("/"), auth=(need("JIRA_EMAIL"), need("JIRA_API_TOKEN")), timeout=30
-    )
-
-
-def pick_transition(transitions: list[dict], status: str) -> dict | None:
-    status = status.lower()
-    return next((t for t in transitions if status in (t["name"].lower(), t["to"]["name"].lower())), None)
-
-
-def link_pr_and_move_to_review(key: str, pr_url: str, title: str) -> None:
+def link_pr_and_move_to_review(key: str, pr_url: str) -> None:
     status = env("JIRA_REVIEW_STATUS", "Under Review")
-    with jira() as j:
-        j.post(f"/rest/api/3/issue/{key}/remotelink", json={"object": {"url": pr_url, "title": title}}).raise_for_status()
-        transitions = j.get(f"/rest/api/3/issue/{key}/transitions").raise_for_status().json()["transitions"]
-        t = pick_transition(transitions, status)
-        if not t:
-            names = ", ".join(x["to"]["name"] for x in transitions)
-            raise RuntimeError(f"{key} has no transition to '{status}' (available: {names})")
-        j.post(f"/rest/api/3/issue/{key}/transitions", json={"transition": {"id": t["id"]}}).raise_for_status()
+    reply = ask_agent(
+        f"In Jira issue {key}: 1) add a comment 'Fix ready for review: {pr_url}', "
+        f"2) change its status to '{status}'. "
+        f"When both are done, end your reply with exactly one line: UPDATED: {key}"
+    )
+    if f"UPDATED: {key}" not in reply:
+        raise RuntimeError(f"PipesHub agent did not update {key}. Its reply:\n{reply[:1000]}")
 
 
 # ---------- Claude Code fix + GitHub PR ----------
@@ -155,7 +141,7 @@ def run(cmd: list[str], cwd: Path, secret: str = "", **kw) -> str:
 
 def claude_env() -> dict:
     """Claude Code never sees the bot's credentials, only what it needs to run."""
-    hidden = ("GITHUB_TOKEN", "JIRA_API_TOKEN", "PIPESHUB_BEARER_AUTH", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN",
+    hidden = ("GITHUB_TOKEN", "PIPESHUB_BEARER_AUTH", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN",
               "GITHUB_WEBHOOK_SECRET")
     return {k: v for k, v in os.environ.items() if k not in hidden}
 
@@ -256,7 +242,7 @@ def handle_incident(channel: str, ts: str, reporter: str, text: str) -> None:
 
         number, pr_url = open_pr(key, branch, base, summary, history)
         update(ts, repo=need("GITHUB_REPO"), pr_number=number, pr_url=pr_url)
-        link_pr_and_move_to_review(key, pr_url, f"PR #{number}: {key} fix")
+        link_pr_and_move_to_review(key, pr_url)
 
         owner = owner_for(changed, json.loads(env("FEATURE_OWNERS") or "{}"), need("DEFAULT_OWNER_SLACK_ID"))
         update(ts, owner=owner)
@@ -320,7 +306,7 @@ def main() -> None:
     global slack
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "INCIDENT_CHANNEL_ID", "PIPESHUB_URL", "PIPESHUB_BEARER_AUTH",
-                 "PIPESHUB_AGENT_KEY", "JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY",
+                 "PIPESHUB_AGENT_KEY", "JIRA_PROJECT_KEY",
                  "GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_WEBHOOK_SECRET", "DEFAULT_OWNER_SLACK_ID"):
         need(name)
     if not shutil.which("claude"):

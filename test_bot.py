@@ -34,12 +34,6 @@ class PureLogic(unittest.TestCase):
         for extra in ({"thread_ts": "0.5"}, {"bot_id": "B1"}, {"subtype": "message_changed"}, {"text": " "}):
             self.assertFalse(bot.is_new_incident({**base, **extra}, "C1"))
 
-    def test_pick_transition(self):
-        ts = [{"id": "1", "name": "Start", "to": {"name": "In Progress"}},
-              {"id": "2", "name": "Review", "to": {"name": "Under Review"}}]
-        self.assertEqual(bot.pick_transition(ts, "under review")["id"], "2")
-        self.assertIsNone(bot.pick_transition(ts, "Done"))
-
     def test_answer_text_from_sdk_model(self):
         conv = bot.models.Conversation.model_validate({"messages": [
             {"messageType": "user_query", "content": "q"},
@@ -47,6 +41,12 @@ class PureLogic(unittest.TestCase):
         self.assertEqual(bot.answer_text(conv), "answer")
         failed = bot.models.Conversation.model_validate({"status": "Failed", "failReason": "no model"})
         self.assertRaisesRegex(RuntimeError, "no model", bot.answer_text, failed)
+
+    def test_jira_update_requires_confirmation(self):
+        with mock.patch.object(bot, "ask_agent", return_value="Done.\nUPDATED: SEC-1"):
+            bot.link_pr_and_move_to_review("SEC-1", "https://x/pull/1")
+        with mock.patch.object(bot, "ask_agent", return_value="I could not find that status"):
+            self.assertRaises(RuntimeError, bot.link_pr_and_move_to_review, "SEC-1", "https://x/pull/1")
 
     def test_run_redacts_secret(self):
         with self.assertRaises(RuntimeError) as ctx:
@@ -83,7 +83,7 @@ class Flow(unittest.TestCase):
         bot.handle_incident("C1", "1.0", "U_REPORTER", "login is injectable")
         bot.handle_incident("C1", "1.0", "U_REPORTER", "login is injectable")  # redelivery is ignored
         self.assertEqual(create.call_count, 1)
-        link.assert_called_once_with("SEC-1", "https://github.com/acme/app/pull/7", "PR #7: SEC-1 fix")
+        link.assert_called_once_with("SEC-1", "https://github.com/acme/app/pull/7")
         self.assertIn("U_AUTH", [c for c, _ in self.posts()])  # owner DM
 
         bot.handle_approval("acme/app", 7, "reviewer")

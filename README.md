@@ -12,7 +12,7 @@ A demo bot that takes a security incident reported in Slack all the way to a rev
 
 Progress is posted in the incident's Slack thread at every step, including failures.
 
-All PipesHub calls go through the official Python SDK (`pipeshub-sdk`): `agents.create_agent_conversation` for the Jira ticket and `conversations.create_conversation` for the history search and the reply.
+All PipesHub calls go through the official Python SDK (`pipeshub-sdk`). `agents.create_agent_conversation` runs the agent for every Jira change: creating the ticket, commenting the PR link and moving it to review. `conversations.create_conversation` handles the history search and the reply. The bot itself holds no Jira credentials.
 
 ## Requirements
 
@@ -32,11 +32,11 @@ All PipesHub calls go through the official Python SDK (`pipeshub-sdk`): `agents.
 ### PipesHub
 1. Create a personal access token for the bot's PipesHub user: `PIPESHUB_BEARER_AUTH`.
 2. Create an agent with the **Jira** toolset enabled, and put its key in `PIPESHUB_AGENT_KEY`.
-3. **Set the Jira "create issue" tool to Allow (don't ask) for this agent or user.** PipesHub asks for approval before write tools by default. The bot runs unattended and cannot click an approval card, so without this rule no ticket is created.
+3. **Set the Jira "create issue", "add comment" and "update issue" tools to Allow (don't ask) for this agent or user.** PipesHub asks for approval before write tools by default. The bot runs unattended and cannot click an approval card, so without this rule no ticket is created.
 4. Make sure Jira, Slack and Confluence (where your past incidents and postmortems live) are connected and indexed, so the history search finds something.
 
 ### Jira
-Create an API token for the account in `JIRA_EMAIL`. That account must be able to edit issues in `JIRA_PROJECT_KEY`. The project's workflow needs a transition into the status in `JIRA_REVIEW_STATUS` (default `Under Review`).
+The Jira account connected to the PipesHub agent must be able to create and edit issues in `JIRA_PROJECT_KEY`. The project's workflow needs a transition into the status in `JIRA_REVIEW_STATUS` (default `Under Review`).
 
 ### GitHub
 1. `GITHUB_TOKEN`: a fine-grained token on `GITHUB_REPO` with **Contents: read/write** and **Pull requests: read/write**.
