@@ -48,6 +48,13 @@ class PureLogic(unittest.TestCase):
         with mock.patch.object(bot, "ask_agent", return_value="I could not find that status"):
             self.assertRaises(RuntimeError, bot.link_pr_and_move_to_review, "SEC-1", "https://x/pull/1")
 
+    def test_safe_query_has_no_tags(self):
+        self.assertEqual(bot.safe_query("see <https://x|link> from <@U1>"), "see (https://x|link) from (@U1)")
+
+    def test_slack_text(self):
+        md = "### [BS-1](<https://j/BS-1>)\n---\n* **Date:** Aug 14 [1](<http://p/r#b=1>)\n  * nested"
+        self.assertEqual(bot.slack_text(md), "*<https://j/BS-1|BS-1>*\n• *Date:* Aug 14 <http://p/r#b=1|1>\n  • nested")
+
     def test_run_redacts_secret(self):
         with self.assertRaises(RuntimeError) as ctx:
             bot.run(["sh", "-c", "echo token-abc >&2; exit 1"], os.getcwd(), "token-abc")

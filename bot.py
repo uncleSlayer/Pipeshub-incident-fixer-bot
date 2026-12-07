@@ -73,10 +73,15 @@ def answer_text(conversation) -> str:
     return replies[-1].strip()
 
 
+def safe_query(query: str) -> str:
+    # PipesHub rejects queries that look like HTML (anything in <...>); Slack links and mentions use <...>.
+    return query.replace("<", "(").replace(">", ")")
+
+
 def ask_pipeshub(query: str) -> str:
     """Grounded answer over the company's connected sources."""
     with pipeshub() as ph:
-        res = ph.conversations.create_conversation(query=query, chat_mode="internal_search", timeout_ms=300_000)
+        res = ph.conversations.create_conversation(query=safe_query(query), chat_mode="internal_search", timeout_ms=300_000)
     return answer_text(res.result.conversation)
 
 
@@ -84,7 +89,7 @@ def ask_agent(query: str) -> str:
     """Run the configured PipesHub agent, which has the Jira toolset."""
     with pipeshub() as ph:
         res = ph.agents.create_agent_conversation(
-            agent_key=need("PIPESHUB_AGENT_KEY"), query=query, chat_mode="quick", timeout_ms=300_000
+            agent_key=need("PIPESHUB_AGENT_KEY"), query=safe_query(query), chat_mode="quick", timeout_ms=300_000
         )
     return answer_text(res.result.conversation)
 
@@ -100,7 +105,7 @@ def create_jira_ticket(text: str, reporter: str) -> str:
         f"Create a Jira issue in project {project} for this security incident reported in Slack "
         f"by user {reporter}. Use issue type Bug, a short summary line, and the full report as the "
         f"description. Add the label security-incident and a due date 7 days from today.\n\nReport:\n{text}\n\n"
-        f"After creating it, end your reply with exactly one line: CREATED: <issue key>"
+        f"After creating it, end your reply with exactly one line: CREATED: followed by the new issue key"
     )
     key = parse_jira_key(reply, project)
     if not key:
@@ -212,8 +217,18 @@ def owner_for(files: list[str], owners: dict[str, str], default: str) -> str:
 
 # ---------- Slack side ----------
 
+def slack_text(md: str) -> str:
+    """PipesHub answers in Markdown; Slack uses its own mrkdwn."""
+    md = re.sub(r"\[([^\]]+)\]\(<?([^)>\s]+)>?\)", r"<\2|\1>", md)  # [text](url) -> <url|text>
+    md = re.sub(r"\*\*(.+?)\*\*", r"*\1*", md)
+    md = re.sub(r"(?m)^#{1,6}\s+(.+)$", r"*\1*", md)
+    md = re.sub(r"(?m)^---+\s*\n?", "", md)
+    md = re.sub(r"(?m)^(\s*)[*-] ", r"\1• ", md)
+    return md
+
+
 def post(channel: str, text: str, thread_ts: str | None = None) -> None:
-    slack.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text[:SLACK_LIMIT])
+    slack.chat_postMessage(channel=channel, thread_ts=thread_ts, text=slack_text(text)[:SLACK_LIMIT])
 
 
 def is_new_incident(event: dict, channel: str) -> bool:
