@@ -3,3 +3,7 @@
 __pycache__/
 incidents.db
 work/
+*.log
+*.db
+history_msg.json
+rerun.json

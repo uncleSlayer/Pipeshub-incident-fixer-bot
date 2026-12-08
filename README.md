@@ -3,16 +3,16 @@
 A demo bot that takes a security incident reported in Slack all the way to a reviewed fix:
 
 1. Someone posts an incident in the incident Slack channel.
-2. A **PipesHub agent** creates a Jira ticket for it.
-3. **PipesHub** searches the company's connected sources for similar past incidents.
-4. **Claude Code** runs headless on a fresh branch of the target repo and writes a fix, using the incident and that history.
-5. The bot pushes the branch and opens a PR. It attaches the PR link to the Jira ticket and moves the ticket to *Under Review*.
-6. The feature owner gets a Slack DM asking them to review the PR.
-7. When the owner **approves** the PR, a GitHub webhook reaches the bot. **PipesHub** drafts a reply, and the bot posts it in the incident thread, addressed to the reporter.
+2. **PipesHub gathers context** from every connected source in one grounded answer: the severity and fix deadline from the incident policy (Confluence), similar past incidents and their fixes (Jira, postmortems), earlier warnings (Slack), and how much the endpoint is used (an analytics export). Each source is listed with a link.
+3. A **PipesHub agent** files the Jira ticket with that severity, priority, labels and a due date from the policy.
+4. **Claude Code** runs headless on the target repo and writes the fix, guided by that context. It returns a structured summary (title, root cause, fix, tests, impact, risk).
+5. The bot **runs the repo's tests** (a failure blocks the PR), finds the commit that introduced the bug with `git blame`, pushes a `fix/...` branch and opens a PR with a conventional title, a full description (root cause, fix, test output, security impact, rollout, sources, checklist), labels, and a review request for the `CODEOWNERS` owner.
+6. It waits for **CI**, then the agent links the PR in Jira and moves the ticket to *Under Review*, and the feature owner gets a Slack DM.
+7. When the owner **approves** the PR, a GitHub webhook reaches the bot. It squash-merges the PR (`MERGE_ON_APPROVAL`), **PipesHub** drafts the reply to the reporter, and the agent writes a **postmortem draft in Confluence** and moves the ticket to *Done*.
 
 Progress is posted in the incident's Slack thread at every step, including failures.
 
-All PipesHub calls go through the official Python SDK (`pipeshub-sdk`). `agents.create_agent_conversation` runs the agent for every Jira change: creating the ticket, commenting the PR link and moving it to review. `conversations.create_conversation` handles the history search and the reply. The bot itself holds no Jira credentials.
+All PipesHub calls go through the official Python SDK (`pipeshub-sdk`). `agents.create_agent_conversation` runs the agent for every Jira change: creating the ticket, commenting the PR link and moving it to review. `conversations.create_conversation` gathers the context (with its citations) and drafts the reply. The agent also writes the Confluence postmortem. The bot itself holds no Jira credentials.
 
 ## Requirements
 
@@ -24,22 +24,22 @@ All PipesHub calls go through the official Python SDK (`pipeshub-sdk`). `agents.
 
 ### Slack app
 1. Create an app at api.slack.com/apps and turn on **Socket Mode**. Create an app-level token with `connections:write`: this is `SLACK_APP_TOKEN`.
-2. Add these bot scopes: `channels:history`, `groups:history`, `chat:write`.
+2. Add these bot scopes: `channels:history`, `groups:history`, `chat:write`. (PipesHub's Slack connector, if it uses the same app, also needs `channels:read`, `groups:read`, `users:read` and `files:read`.)
 3. Under **Event Subscriptions**, subscribe to the bot events `message.channels` and `message.groups`.
 4. Install the app and copy the bot token: this is `SLACK_BOT_TOKEN`.
 5. Invite the bot to the incident channel, and put that channel's ID in `INCIDENT_CHANNEL_ID`.
 
 ### PipesHub
 1. Create a personal access token for the bot's PipesHub user: `PIPESHUB_BEARER_AUTH`.
-2. Create an agent with the **Jira** toolset enabled, and put its key in `PIPESHUB_AGENT_KEY`.
-3. **Set the Jira "create issue", "add comment" and "update issue" tools to Allow (don't ask) for this agent or user.** PipesHub asks for approval before write tools by default. The bot runs unattended and cannot click an approval card, so without this rule no ticket is created.
-4. Make sure Jira, Slack and Confluence (where your past incidents and postmortems live) are connected and indexed, so the history search finds something.
+2. Create an agent with the **Jira** toolset (and **Confluence**, for postmortems) enabled, and put its key in `PIPESHUB_AGENT_KEY`.
+3. **Set the Jira "create issue", "add comment" and "update issue" tools, and Confluence "create page", to Allow (don't ask) for this agent or user.** PipesHub asks for approval before write tools by default. The bot runs unattended and cannot click an approval card, so without this rule no ticket is created.
+4. Connect and index the sources the context step should read: Confluence (policy, postmortems, checklists), Jira (past incidents), Slack (engineering channels) and any analytics exports (upload them to a collection).
 
 ### Jira
 The Jira account connected to the PipesHub agent must be able to create and edit issues in `JIRA_PROJECT_KEY`. The project's workflow needs a transition into the status in `JIRA_REVIEW_STATUS` (default `Under Review`).
 
 ### GitHub
-1. `GITHUB_TOKEN`: a fine-grained token on `GITHUB_REPO` with **Contents: read/write** and **Pull requests: read/write**.
+1. `GITHUB_TOKEN`: a fine-grained token on `GITHUB_REPO` with **Contents: read/write**, **Pull requests: read/write**, **Issues: read/write** (labels) and **Checks: read** (CI status).
 2. In the repo, go to **Settings → Webhooks → Add webhook**:
    - Payload URL: `https://<your public URL>/` (any path works)
    - Content type: `application/json`
@@ -68,9 +68,9 @@ python -m unittest -v
 ## Demo script
 
 1. In the incident channel, post: *"The /login endpoint is vulnerable to SQL injection through the username field."*
-2. Watch the thread: Jira ticket, similar past incidents, Claude Code working, then the PR link.
+2. Watch the thread: what PipesHub found (with sources), the Jira ticket with severity and due date, Claude Code working, then the PR with test and CI results.
 3. The owner gets a DM with the PR. They approve it on GitHub.
-4. The reporter gets a reply in the thread saying the issue is fixed.
+4. The PR is merged, the reporter gets a reply in the thread, and a postmortem draft appears in Confluence.
 
 ## Security notes
 
@@ -82,4 +82,6 @@ python -m unittest -v
 
 - One target repository (`GITHUB_REPO`).
 - State lives in a local SQLite file (`DB_PATH`). Run a single instance.
-- Approval triggers the "fixed" reply even before the PR is merged, as the flow above specifies.
+- Without `MERGE_ON_APPROVAL`, approval triggers the "fixed" reply before the PR is merged.
+- The postmortem and the Jira *Done* move happen only when `CONFLUENCE_SPACE` is set. It must be the space's numeric ID (the Confluence tools reject the space key).
+- PipesHub's backend ends an agent call after 5 minutes, so the postmortem prompt tells the agent to write the page without reading other pages first.
